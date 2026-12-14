@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Chat with your Docs (RAG)</title>
+    <style>
+        body { font-family: system-ui, sans-serif; margin: 0; background: #f5f7fa; color: #1f2933; }
+        header { background: #1f4e79; color: #fff; padding: 20px 32px; }
+        header p { margin: 4px 0 0; opacity: .85; }
+        main { max-width: 1100px; margin: 24px auto; padding: 0 16px; display: grid; grid-template-columns: 280px 1fr; gap: 20px; }
+        .card { background: #fff; border-radius: 8px; padding: 20px; margin-bottom: 20px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+        button { background: #1f4e79; color: #fff; border: 0; padding: 8px 16px; border-radius: 6px; cursor: pointer; }
+        button:disabled { opacity: .5; }
+        #q { width: 100%; box-sizing: border-box; padding: 10px; font: inherit; }
+        #answer { white-space: pre-wrap; line-height: 1.5; min-height: 40px; }
+        .source { font-size: 13px; border-left: 3px solid #9fb3c8; padding: 4px 10px; margin: 8px 0; color: #52606d; }
+        .source b { color: #1f2933; }
+        ul { padding-left: 18px; font-size: 14px; }
+        .error { color: #b42318; }
+    </style>
+</head>
+<body>
+<header>
+    <h1>Chat with your Docs</h1>
+    <p>Retrieval-augmented generation: answers come only from your documents, with numbered citations.</p>
+</header>
+<main>
+    <aside>
+        <div class="card">
+            <h3>Documents</h3>
+            <ul id="docs"></ul>
+            <input type="file" id="file" accept=".pdf,.md,.txt">
+            <p><button id="upload">Upload</button></p>
+        </div>
+    </aside>
+    <section>
+        <div class="card">
+            <input id="q" placeholder="e.g. What do I do when the DB connection pool is exhausted?">
+            <p><button id="ask">Ask</button></p>
+        </div>
+        <div class="card"><h3>Answer</h3><div id="answer"></div></div>
+        <div class="card"><h3>Sources</h3><div id="sources"></div></div>
+    </section>
+</main>
+<script>
+    const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+    async function loadDocs() {
+        const docs = await (await fetch('/api/documents')).json();
+        document.getElementById('docs').innerHTML =
+            Object.entries(docs).map(([name, n]) => `<li>${esc(name)} <small>(${n} chunks)</small></li>`).join('');
+    }
+
+    document.getElementById('upload').onclick = async () => {
+        const f = document.getElementById('file').files[0];
+        if (!f) return;
+        const form = new FormData(); form.append('file', f);
+        const res = await fetch('/api/documents', { method: 'POST', body: form });
+        if (!res.ok) alert((await res.json()).detail);
+        loadDocs();
+    };
+
+    function ask() {
+        const q = document.getElementById('q').value.trim();
+        if (!q) return;
+        const answer = document.getElementById('answer');
+        const btn = document.getElementById('ask');
+        answer.className = ''; answer.textContent = ''; btn.disabled = true;
+        document.getElementById('sources').innerHTML = '';
+
+        const es = new EventSource('/api/chat?q=' + encodeURIComponent(q));
+        es.addEventListener('sources', e => {
+            document.getElementById('sources').innerHTML = JSON.parse(e.data).map((s, i) =>
+                `<div class="source"><b>[${i + 1}] ${esc(s.documentName)}, page ${s.page}</b><br>${esc(s.text.slice(0, 300))}…</div>`).join('');
+        });
+        es.addEventListener('token', e => { answer.textContent += JSON.parse(e.data).t; });
+        const finish = () => { es.close(); btn.disabled = false; };
+        es.addEventListener('done', finish);
+        es.addEventListener('error', e => {
+            if (e.data) { answer.className = 'error'; answer.textContent = JSON.parse(e.data).message; }
+            finish();
+        });
+    }
+    document.getElementById('ask').onclick = ask;
+    document.getElementById('q').addEventListener('keydown', e => { if (e.key === 'Enter') ask(); });
+    loadDocs();
+</script>
+</body>
+</html>
